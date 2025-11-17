@@ -4,26 +4,17 @@ import torch.nn.functional as F
 import math
 
 class FeedForward(nn.Module):
-    """
-    One-hidden-layer network:
-      input -> Linear -> ReLU -> Linear -> output
-    """
     def __init__(self, d_model: int, hidden_dim: int):
         super().__init__()
         self.fc1 = nn.Linear(d_model, hidden_dim)
         self.fc2 = nn.Linear(hidden_dim, d_model)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        '''
-        x has dimension (n, d_model).
-        Apply the MLP to each of the n embeddings.
-        '''
         return self.fc2(F.relu(self.fc1(x)))
 
 
 class AttentionBlock(nn.Module):
     def __init__(self, d_model, dk, dv):
-        '''Create three learnable matrices, two of dimension d_model x dk and another of dimension d_model x dv'''
         super().__init__()
 
         self.dk = dk
@@ -34,20 +25,23 @@ class AttentionBlock(nn.Module):
 
 
     def forward(self, x: torch.Tensor, mask=False) -> torch.Tensor:
-        Q = self.wq(x)
-        K = self.wk(x)
-        V = self.wv(x)
+        # x: (B, n, D)
+        Q = self.wq(x)          # (B, n, dk)
+        K = self.wk(x)          # (B, n, dk)
+        V = self.wv(x)          # (B, n, dv)
 
-        H = (Q @ K.T) / math.sqrt(self.dk)
+        #H = (Q @ K.T) / math.sqrt(self.dk)
+        H = torch.matmul(Q, K.transpose(-2, -1)) / math.sqrt(self.dk)
+        #  (B, n, n)
 
         if mask:
-            n = H.size(0)
+            n = H.size(1)
             m = torch.triu(torch.ones(n, n, dtype=torch.bool, device=H.device), diagonal=1)
             H = H.masked_fill(m, float('-inf'))
 
-        A = F.softmax(H, dim=-1)
+        A = F.softmax(H, dim=-1)        # (B, n, n)
 
-        return A @ V
+        return A @ V                    # (B, n, dv)
     
 class MultiHeadAttentionBlock(nn.Module):
     def __init__(self, d_model, h, dv, dk):
@@ -61,14 +55,14 @@ class MultiHeadAttentionBlock(nn.Module):
         ])
 
     def forward(self, x, mask=False) -> torch.Tensor:
-        heads_out = [head(x, mask) for head in self.heads]
-        concat = torch.cat(heads_out, dim=-1)
-        return self.wo(concat)
+        # x: (B, n, D)
+        heads_out = [head(x, mask) for head in self.heads]  # (h, B, n, dv)
+        concat = torch.cat(heads_out, dim=-1)               # (B, n, dv*h=D)
+        return self.wo(concat)                              # (B, n, D)
 
 
 class CrossAttentionBlock(nn.Module):
     def __init__(self, d_model, dk, dv):
-        '''Create three learnable matrices, two of dimension d_model x dk and another of dimension d_model x dv'''
         super().__init__()
 
         self.dk = dk
@@ -79,22 +73,23 @@ class CrossAttentionBlock(nn.Module):
 
 
     def forward(self, input: torch.Tensor, output: torch.Tensor, mask=False) -> torch.Tensor:
-        '''
-        Input has dimension n x d_model and so does output.
-        '''
-        Q = self.wq(output)
-        K = self.wk(input)
-        V = self.wv(input)
+        # input:  (B, n, D)
+        # output: (B, n, D)
 
-        H = (Q @ K.T) / math.sqrt(self.dk)
-        A = F.softmax(H, dim=-1)
+        Q = self.wq(output)         # (B, n, dk)
+        K = self.wk(input)          # (B, n, dk)
+        V = self.wv(input)          # (B, n, dv)
 
-        return A @ V
+
+        #H = (Q @ K.T) / math.sqrt(self.dk)
+        H = torch.matmul(Q, K.transpose(-2, -1)) / math.sqrt(self.dk)   # (B, n, n)
+        A = F.softmax(H, dim=-1)        # (B, n, n)
+
+        return A @ V                    # (B, n, dv)
     
 
 class MultiHeadCrossAttentionBlock(nn.Module):
     def __init__(self, d_model, h, dv, dk):
-        '''Create three learnable matrices, two of dimension d_model x dk and another of dimension d_model x dv'''
         super().__init__()
 
         self.h = h
@@ -105,17 +100,14 @@ class MultiHeadCrossAttentionBlock(nn.Module):
         ])
 
     def forward(self, input, output) -> torch.Tensor:
-        '''
-        Input has dimension n x d_model and so does output.
-        '''
-        heads_out = [head(input, output) for head in self.heads]
-        return self.wo(torch.cat(heads_out, dim=-1))
+        # input:  (B, n, D)
+        # output: (B, n, D)
+        heads_out = [head(input, output) for head in self.heads]    # (h, B, n, dv)
+        return self.wo(torch.cat(heads_out, dim=-1))                # (B, n, D)
     
 
 class TransformerEncoder(nn.Module):
     def __init__(self, d_model, h, dv, dk, mlp_hidden_dim):
-        '''
-        '''
         super().__init__()
 
         self.attention = MultiHeadAttentionBlock(d_model=d_model, h=h, dv=dv, dk=dk)
@@ -125,21 +117,16 @@ class TransformerEncoder(nn.Module):
 
 
     def forward(self, x) -> torch.Tensor:
-        '''
-        Input x has dimension n x d_model.
-        '''
+        # x: (B, n, D)
+        attention_out = self.attention(x)       # (B, n, D)
+        z = self.ln1(x + attention_out)         # (B, n, D)
 
-        attention_out = self.attention(x)
-        z = self.ln1(x + attention_out)
-
-        mlp_out = self.mlp(z)
-        return self.ln2(z + mlp_out)
+        mlp_out = self.mlp(z)                   # (B, n, D)
+        return self.ln2(z + mlp_out)            # (B, n, D)
     
 
 class TransformerDecoder(nn.Module):
     def __init__(self, d_model, h, dv, dk, mlp_hidden_dim):
-        '''
-        '''
         super().__init__()
 
         self.masked_attention = MultiHeadAttentionBlock(d_model=d_model, h=h, dv=dv, dk=dk)
@@ -150,18 +137,16 @@ class TransformerDecoder(nn.Module):
         self.ln3 = nn.LayerNorm(d_model)
 
     def forward(self, input, output) -> torch.Tensor:
-        '''
-        Input has dimension n x d_model, and so does output.
-        '''
+        # input:  (B, n, D)
+        # output: (B, n, D)
+        masked_attention_out = self.masked_attention(output, mask=True) # (B, n, D)
+        z_out = self.ln1(output + masked_attention_out)                 # (B, n, D)
 
-        masked_attention_out = self.masked_attention(output, mask=True)
-        z_out = self.ln1(output + masked_attention_out)
+        cross_attention_out = self.cross_attention(input, z_out)        # (B, n, D)
+        z_out = self.ln2(z_out + cross_attention_out)                   # (B, n, D)
 
-        cross_attention_out = self.cross_attention(input, z_out)
-        z_out = self.ln2(z_out + cross_attention_out)
-
-        mlp_out = self.mlp(z_out)
-        return self.ln3(z_out + mlp_out)
+        mlp_out = self.mlp(z_out)                                       # (B, n, D)
+        return self.ln3(z_out + mlp_out)                                # (B, n, D)
     
 
 def positional_encoding(n, d, device=torch.device('cpu'), dtype=torch.float32):
@@ -194,19 +179,22 @@ class Transformer(nn.Module):
 
     def forward(self, input, output) -> torch.Tensor:
 
-        y = self.embedding(input)
-        z = self.embedding(output)
+        # input:  (B, src_len)
+        # output: (B, tgt_len)
 
-        PE_in  = positional_encoding(y.size(0), y.size(1), device=y.device, dtype=y.dtype)
-        PE_out = positional_encoding(z.size(0), z.size(1), device=z.device, dtype=z.dtype)
+        y = self.embedding(input)       # (B, src_len, D)
+        z = self.embedding(output)      # (B, tgt_len, D)
 
-        y = y+PE_in
-        z = z+PE_out
+        PE_in  = positional_encoding(y.size(1), y.size(2), device=y.device, dtype=y.dtype)
+        PE_out = positional_encoding(z.size(1), z.size(2), device=z.device, dtype=z.dtype)
+
+        y = y+PE_in                     # (B, src_len, D)
+        z = z+PE_out                    # (B, tgt_len, D)
 
         for enc in self.encoders:
-            y = enc(y)
+            y = enc(y)                  # (B, n, D)
 
         for dec in self.decoders:
-            z = dec(y, z)
+            z = dec(y, z)               # (B, n, D)
 
-        return self.linear(z[-1])
+        return self.linear(z)           # (B, n, vocab_size)
