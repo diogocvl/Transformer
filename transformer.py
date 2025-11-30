@@ -117,26 +117,29 @@ class MultiHeadCrossAttentionBlock(nn.Module):
     
 
 class TransformerEncoder(nn.Module):
-    def __init__(self, d_model, h, dv, dk, mlp_hidden_dim):
+    def __init__(self, d_model, h, dv, dk, mlp_hidden_dim, p):
         super().__init__()
 
         self.attention = MultiHeadAttentionBlock(d_model=d_model, h=h, dv=dv, dk=dk)
         self.mlp = FeedForward(d_model=d_model, hidden_dim=mlp_hidden_dim)
         self.ln1 = nn.LayerNorm(d_model)
         self.ln2 = nn.LayerNorm(d_model)
+        self.dropout = nn.Dropout(p=p)
 
 
     def forward(self, x, mask) -> torch.Tensor:
         # x: (B, n, D)
-        attention_out = self.attention(x, mask)       # (B, n, D)
-        z = self.ln1(x + attention_out)         # (B, n, D)
+        attention_out = self.attention(x, mask)         # (B, n, D)
+        attention_out = self.dropout(attention_out)     # (B, n, D)
+        z = self.ln1(x + attention_out)                 # (B, n, D)
 
         mlp_out = self.mlp(z)                   # (B, n, D)
+        mlp_out = self.dropout(mlp_out)         # (B, n, D)
         return self.ln2(z + mlp_out)            # (B, n, D)
     
 
 class TransformerDecoder(nn.Module):
-    def __init__(self, d_model, h, dv, dk, mlp_hidden_dim):
+    def __init__(self, d_model, h, dv, dk, mlp_hidden_dim, p):
         super().__init__()
 
         self.masked_attention = MultiHeadAttentionBlock(d_model=d_model, h=h, dv=dv, dk=dk)
@@ -145,17 +148,21 @@ class TransformerDecoder(nn.Module):
         self.ln1 = nn.LayerNorm(d_model)
         self.ln2 = nn.LayerNorm(d_model)
         self.ln3 = nn.LayerNorm(d_model)
+        self.dropout = nn.Dropout(p=p)
 
     def forward(self, input, output, encoder_mask, decoder_mask) -> torch.Tensor:
         # input:  (B, n, D)
         # output: (B, n, D)
         masked_attention_out = self.masked_attention(output, decoder_mask, decoder_mask=True)   # (B, n, D)
+        masked_attention_out = self.dropout(masked_attention_out)                               # (B, n, D)
         z_out = self.ln1(output + masked_attention_out)                                         # (B, n, D)
 
         cross_attention_out = self.cross_attention(input, z_out, encoder_mask)                  # (B, n, D)
+        cross_attention_out = self.dropout(cross_attention_out)                                 # (B, n, D)
         z_out = self.ln2(z_out + cross_attention_out)                                           # (B, n, D)
 
         mlp_out = self.mlp(z_out)                                                               # (B, n, D)
+        mlp_out = self.dropout(mlp_out)                                                         # (B, n, D)
         return self.ln3(z_out + mlp_out)                                                        # (B, n, D)
     
 
@@ -172,19 +179,20 @@ def positional_encoding(n, d, device=torch.device('cpu'), dtype=torch.float32):
     return pe
 
 class Transformer(nn.Module):
-    def __init__(self, d_model, h, dv, dk, mlp_hidden_dim, encoder_nr, decoder_nr, vocab_size):
+    def __init__(self, d_model, h, dv, dk, mlp_hidden_dim, encoder_nr, decoder_nr, vocab_size, p):
         super().__init__()
 
         self.encoders = nn.ModuleList([ # d_model, h, dv, dk, mlp_hidden_dim
-            TransformerEncoder(d_model=d_model, h=h, dv=dv, dk=dk, mlp_hidden_dim=mlp_hidden_dim) for _ in range(encoder_nr)
+            TransformerEncoder(d_model=d_model, h=h, dv=dv, dk=dk, mlp_hidden_dim=mlp_hidden_dim, p=p) for _ in range(encoder_nr)
         ])
 
         self.decoders = nn.ModuleList([ # d_model, h, dv, dk, mlp_hidden_dim
-            TransformerDecoder(d_model=d_model, h=h, dv=dv, dk=dk, mlp_hidden_dim=mlp_hidden_dim) for _ in range(decoder_nr)
+            TransformerDecoder(d_model=d_model, h=h, dv=dv, dk=dk, mlp_hidden_dim=mlp_hidden_dim, p=p) for _ in range(decoder_nr)
         ])
 
         self.embedding = nn.Embedding(vocab_size, d_model)
         self.linear = nn.Linear(d_model, vocab_size, bias=False)
+        self.dropout = nn.Dropout(p=p)
 
 
     def forward(self, input, output, input_mask, output_mask) -> torch.Tensor:
@@ -203,6 +211,9 @@ class Transformer(nn.Module):
 
         y = y+PE_in                     # (B, src_len, D)
         z = z+PE_out                    # (B, tgt_len, D)
+
+        y = self.dropout(y)             # (B, src_len, D)
+        z = self.dropout(z)             # (B, tgt_len, D)
 
         for enc in self.encoders:
             y = enc(y, input_mask)                      # (B, src_len, D)
